@@ -15,6 +15,7 @@ import {
   STRUCTURED_DATA_INSTANCE_ATTRIBUTES,
   STRUCTURED_DATA_PAGE_KEY,
   STRUCTURED_DATA_SOURCE,
+  findDuplicateInstanceIds,
   isStructuredDataFile,
   isStructuredDataInstance,
   shouldUpdateFile,
@@ -128,6 +129,32 @@ export const removeLooseInstances = async (
     await framer.removeNodes(loose.map((instance) => instance.id));
   }
   return loose.length;
+};
+
+/**
+ * Deletes extra plugin layers, so each page keeps exactly one. Returns how
+ * many it removed.
+ */
+export const removeDuplicateInstances = async (
+  insertUrl: string | null
+): Promise<number> => {
+  const instances = await framer.getNodesWithType("ComponentInstanceNode");
+  const tagged = instances.filter((instance) =>
+    isStructuredDataInstance(instance, insertUrl)
+  );
+  const pageIds = await Promise.all(
+    tagged.map((instance) => instance.getPluginData(STRUCTURED_DATA_PAGE_KEY))
+  );
+  const duplicates = findDuplicateInstanceIds(
+    tagged.map((instance, index) => ({
+      id: instance.id,
+      pageId: pageIds[index] ?? null,
+    }))
+  );
+  if (duplicates.length > 0) {
+    await framer.removeNodes(duplicates);
+  }
+  return duplicates.length;
 };
 
 const PARENT_RETRIES = 6;

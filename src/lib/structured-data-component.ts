@@ -132,15 +132,53 @@ export const PAGE_STATUS_LABELS: Record<PageSchemaStatus, string> = {
 export interface InstanceLike {
   componentName: string | null;
   insertURL: string | null;
+  name?: string | null;
 }
 
-/** True for an instance of our component, by name or by the file's URL. */
+/**
+ * Framer adds "@<version>" to a code file's insert URL, and the version
+ * changes every time the file is saved. Compare URLs without it, or an
+ * instance placed before a file update stops matching and Apply adds a
+ * second copy.
+ */
+export const withoutModuleVersion = (url: string): string => {
+  const at = url.lastIndexOf("@");
+  return at > url.lastIndexOf("/") ? url.slice(0, at) : url;
+};
+
+/** True for an instance of our component, by name, layer name or file URL. */
 export const isStructuredDataInstance = (
   instance: InstanceLike,
   fileInsertUrl: string | null
 ): boolean =>
   instance.componentName === STRUCTURED_DATA_COMPONENT_NAME ||
-  (fileInsertUrl !== null && instance.insertURL === fileInsertUrl);
+  instance.name === STRUCTURED_DATA_LAYER_NAME ||
+  (fileInsertUrl !== null &&
+    instance.insertURL !== null &&
+    withoutModuleVersion(instance.insertURL) ===
+      withoutModuleVersion(fileInsertUrl));
+
+/**
+ * Ids of extra instances: every one after the first on the same page.
+ * An instance with no page id is left alone.
+ */
+export const findDuplicateInstanceIds = (
+  entries: readonly { id: string; pageId: string | null }[]
+): string[] => {
+  const seen = new Set<string>();
+  const duplicates: string[] = [];
+  for (const entry of entries) {
+    if (!entry.pageId) {
+      continue;
+    }
+    if (seen.has(entry.pageId)) {
+      duplicates.push(entry.id);
+    } else {
+      seen.add(entry.pageId);
+    }
+  }
+  return duplicates;
+};
 
 export interface CodeFileLike {
   name: string;

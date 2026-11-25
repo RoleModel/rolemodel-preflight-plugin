@@ -162,6 +162,52 @@ test("finds our instances by component name or insert url", async () => {
   );
 });
 
+test("still finds an instance after the code file gets a new version", async () => {
+  const { isStructuredDataInstance, withoutModuleVersion } = await lib;
+  const before = "https://framer.com/m/StructuredData-CcHb.js@7SLlLjAwt";
+  const after = "https://framer.com/m/StructuredData-CcHb.js@Zq81Kd02";
+
+  assert.equal(
+    withoutModuleVersion(before),
+    "https://framer.com/m/StructuredData-CcHb.js"
+  );
+  assert.ok(
+    isStructuredDataInstance({ componentName: null, insertURL: before }, after)
+  );
+  assert.ok(
+    isStructuredDataInstance(
+      {
+        componentName: null,
+        insertURL: null,
+        name: "Structured Data (Preflight)",
+      },
+      after
+    )
+  );
+  assert.ok(
+    !isStructuredDataInstance(
+      { componentName: null, insertURL: "https://framer.com/m/Other.js@1" },
+      after
+    )
+  );
+});
+
+test("keeps one instance per page and lists the rest", async () => {
+  const { findDuplicateInstanceIds } = await lib;
+
+  assert.deepEqual(
+    findDuplicateInstanceIds([
+      { id: "a", pageId: "services" },
+      { id: "b", pageId: "home" },
+      { id: "c", pageId: "services" },
+      { id: "d", pageId: null },
+      { id: "e", pageId: "services" },
+    ]),
+    ["c", "e"]
+  );
+  assert.deepEqual(findDuplicateInstanceIds([]), []);
+});
+
 const codeFile = (content) => ({
   content,
   name: "StructuredData.tsx",

@@ -36,6 +36,7 @@ import {
   applyToPage,
   ensureStructuredDataFile,
   findPageInstances,
+  removeDuplicateInstances,
   removeLooseInstances,
   findStructuredDataFile,
   readInsertUrl,
@@ -472,6 +473,8 @@ export const SchemaPanel = () => {
       setHasComponentFile(true);
       // Clean up layers an earlier run left outside every page.
       await removeLooseInstances(insertUrl);
+      // Older runs could add a second copy after the code file changed.
+      const removedDuplicates = await removeDuplicateInstances(insertUrl);
       const [pageNodes, instances] = await Promise.all([
         framer.getNodesWithType("WebPageNode"),
         findPageInstances(insertUrl),
@@ -520,6 +523,9 @@ export const SchemaPanel = () => {
       setStatus(
         [
           created ? `Added the ${STRUCTURED_DATA_FILE_NAME} code file.` : "",
+          removedDuplicates > 0
+            ? `Removed ${removedDuplicates} duplicate layer(s).`
+            : "",
           `Added to ${added} page(s). Updated ${updated} page(s). ${
             doneIds.size - added - updated
           } page(s) were already done.`,
