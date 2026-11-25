@@ -86,6 +86,43 @@ export const ensureStructuredDataFile = async (): Promise<{
   return { created: false, insertUrl: await waitForInsertUrl(file) };
 };
 
+/** Framer can list a node it can no longer load. Treat that as unknown. */
+const NOT_LOADED = Symbol("not loaded");
+
+const parentOf = async (instance: ComponentInstanceNode): Promise<unknown> => {
+  try {
+    return await instance.getParent();
+  } catch {
+    return NOT_LOADED;
+  }
+};
+
+const pageIdOf = async (
+  instance: ComponentInstanceNode
+): Promise<string | null> => {
+  try {
+    return await instance.getPluginData(STRUCTURED_DATA_PAGE_KEY);
+  } catch {
+    return null;
+  }
+};
+
+/** Removes nodes one at a time and skips any Framer can no longer find. */
+const removeEach = async (ids: readonly string[]): Promise<number> => {
+  let removed = 0;
+  for (const id of ids) {
+    try {
+      // One at a time on purpose, so one missing node does not stop the rest.
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      await framer.removeNode(id);
+      removed += 1;
+    } catch {
+      // Already gone or not loadable: nothing to remove.
+    }
+  }
+  return removed;
+};
+
 /** Page id -> the StructuredData instance the plugin placed on it. */
 export const findPageInstances = async (
   insertUrl: string | null
@@ -96,13 +133,11 @@ export const findPageInstances = async (
   );
   // A layer with no parent is not on any page, so Framer never publishes it.
   // Leave it out, so its page shows "Missing" and Apply places it again.
-  const parents = await Promise.all(
-    tagged.map((instance) => instance.getParent().catch(() => null))
+  const parents = await Promise.all(tagged.map(parentOf));
+  const ours = tagged.filter(
+    (_, index) => parents[index] !== null && parents[index] !== NOT_LOADED
   );
-  const ours = tagged.filter((_, index) => parents[index] !== null);
-  const pageIds = await Promise.all(
-    ours.map((instance) => instance.getPluginData(STRUCTURED_DATA_PAGE_KEY))
-  );
+  const pageIds = await Promise.all(ours.map(pageIdOf));
   const byPage = new Map<string, ComponentInstanceNode>();
   for (const [index, instance] of ours.entries()) {
     const pageId = pageIds[index];
@@ -121,14 +156,11 @@ export const removeLooseInstances = async (
   const tagged = instances.filter((instance) =>
     isStructuredDataInstance(instance, insertUrl)
   );
-  const parents = await Promise.all(
-    tagged.map((instance) => instance.getParent().catch(() => null))
-  );
+  const parents = await Promise.all(tagged.map(parentOf));
+  // Only a node Framer loaded and found without a parent is loose. A node it
+  // could not load is skipped, never deleted.
   const loose = tagged.filter((_, index) => parents[index] === null);
-  if (loose.length > 0) {
-    await framer.removeNodes(loose.map((instance) => instance.id));
-  }
-  return loose.length;
+  return await removeEach(loose.map((instance) => instance.id));
 };
 
 /**
@@ -142,19 +174,14 @@ export const removeDuplicateInstances = async (
   const tagged = instances.filter((instance) =>
     isStructuredDataInstance(instance, insertUrl)
   );
-  const pageIds = await Promise.all(
-    tagged.map((instance) => instance.getPluginData(STRUCTURED_DATA_PAGE_KEY))
-  );
+  const pageIds = await Promise.all(tagged.map(pageIdOf));
   const duplicates = findDuplicateInstanceIds(
     tagged.map((instance, index) => ({
       id: instance.id,
       pageId: pageIds[index] ?? null,
     }))
   );
-  if (duplicates.length > 0) {
-    await framer.removeNodes(duplicates);
-  }
-  return duplicates.length;
+  return await removeEach(duplicates);
 };
 
 const PARENT_RETRIES = 6;
