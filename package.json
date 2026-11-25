@@ -1,6 +1,6 @@
 {
   "name": "rolemodel-preflight-plugin",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "private": true,
   "description": "RoleModel preflight plugin for Framer",
   "type": "module",
