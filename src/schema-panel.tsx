@@ -36,6 +36,7 @@ import {
   applyToPage,
   ensureStructuredDataFile,
   findPageInstances,
+  readPageFaqs,
   removeDuplicateInstances,
   removeLooseInstances,
   findStructuredDataFile,
@@ -290,6 +291,12 @@ export const SchemaPanel = () => {
               ? titleFromSlug(segments.at(-1) ?? "")
               : config.organizationName,
         };
+        // One page at a time, like the rest of the scan.
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const faqs = await readPageFaqs(page);
+        if (faqs.length > 0) {
+          content.faqs = faqs;
+        }
         const graph = buildPageGraph(config, content);
         const json = buildPageJson(graph);
         pages.push({

@@ -10,6 +10,8 @@ import type {
   WebPageNode,
 } from "@framer/plugin";
 
+import { faqsFromAccordionItems } from "./schema";
+import type { FaqEntry } from "./schema";
 import {
   STRUCTURED_DATA_FILE_NAME,
   STRUCTURED_DATA_INSTANCE_ATTRIBUTES,
@@ -269,4 +271,27 @@ export const applyToPage = async ({
   }
   await instance.setPluginData(STRUCTURED_DATA_PAGE_KEY, page.id);
   return "added";
+};
+
+/**
+ * FAQ questions from AccordionGroup instances on the page's primary
+ * breakpoint. Any instance whose controls hold an `accordionItems` list
+ * counts. Returns an empty list when the page cannot be read.
+ */
+export const readPageFaqs = async (page: WebPageNode): Promise<FaqEntry[]> => {
+  try {
+    const root = await findPageRoot(page);
+    const instances = await root.getNodesWithType("ComponentInstanceNode");
+    const items: { title?: unknown; content?: unknown }[] = [];
+    for (const instance of instances) {
+      const list = (instance.controls as Record<string, unknown>)
+        .accordionItems;
+      if (Array.isArray(list)) {
+        items.push(...(list as { title?: unknown; content?: unknown }[]));
+      }
+    }
+    return faqsFromAccordionItems(items);
+  } catch {
+    return [];
+  }
 };

@@ -110,8 +110,15 @@ export interface PageContent {
   keywords?: string[];
   /** Case studies: who the work was for. */
   clientName?: string;
+  /** Questions from an FAQ block on the page (AccordionGroup). */
+  faqs?: FaqEntry[];
   source: "canvas" | "cms";
   collectionName?: string;
+}
+
+export interface FaqEntry {
+  question: string;
+  answer: string;
 }
 
 export type JsonLdValue =
@@ -755,6 +762,62 @@ const buildItemListNode = (
   };
 };
 
+const HTML_TAG_PATTERN = /<[^>]*>/gu;
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  "&#39;": "'",
+  "&amp;": "&",
+  "&gt;": ">",
+  "&lt;": "<",
+  "&nbsp;": " ",
+  "&quot;": '"',
+};
+const HTML_ENTITY_PATTERN = /&(?:amp|gt|lt|nbsp|quot|#39);/gu;
+
+/** Plain text from an accordion answer, which is stored as HTML. */
+export const htmlToText = (value: string): string =>
+  collapseWhitespace(
+    value
+      .replace(HTML_TAG_PATTERN, " ")
+      .replace(HTML_ENTITY_PATTERN, (entity) => HTML_ENTITIES[entity] ?? entity)
+  );
+
+/**
+ * FAQ entries from AccordionGroup items: answers as plain text, empty
+ * entries dropped, and a question repeated across breakpoints kept once.
+ */
+export const faqsFromAccordionItems = (
+  items: readonly { title?: unknown; content?: unknown }[]
+): FaqEntry[] => {
+  const seen = new Set<string>();
+  const faqs: FaqEntry[] = [];
+  for (const item of items) {
+    const question =
+      typeof item.title === "string" ? collapseWhitespace(item.title) : "";
+    const answer =
+      typeof item.content === "string" ? htmlToText(item.content) : "";
+    if (!(question && answer) || seen.has(question)) {
+      continue;
+    }
+    seen.add(question);
+    faqs.push({ answer, question });
+  }
+  return faqs;
+};
+
+export const buildFaqPageNode = (
+  config: SchemaSiteConfig,
+  page: PageContent,
+  faqs: readonly FaqEntry[]
+): JsonLdNode => ({
+  "@id": `${absoluteUrl(normalizeOrigin(config.origin), page.path)}#faq`,
+  "@type": "FAQPage",
+  mainEntity: faqs.map((faq) => ({
+    "@type": "Question",
+    acceptedAnswer: { "@type": "Answer", text: faq.answer },
+    name: faq.question,
+  })),
+});
+
 export const buildPageGraph = (
   config: SchemaSiteConfig,
   page: PageContent,
@@ -784,6 +847,9 @@ export const buildPageGraph = (
   }
   if (options.listItems && options.listItems.length > 0) {
     nodes.push(buildItemListNode(config, page, options.listItems));
+  }
+  if (page.faqs && page.faqs.length > 0) {
+    nodes.push(buildFaqPageNode(config, page, page.faqs));
   }
 
   return { "@context": SCHEMA_CONTEXT, "@graph": nodes };
