@@ -17,7 +17,6 @@ import {
   STRUCTURED_DATA_INSTANCE_ATTRIBUTES,
   STRUCTURED_DATA_PAGE_KEY,
   STRUCTURED_DATA_SOURCE,
-  findDuplicateInstanceIds,
   isStructuredDataFile,
   isStructuredDataInstance,
   shouldUpdateFile,
@@ -88,27 +87,6 @@ export const ensureStructuredDataFile = async (): Promise<{
   return { created: false, insertUrl: await waitForInsertUrl(file) };
 };
 
-/** Framer can list a node it can no longer load. Treat that as unknown. */
-const NOT_LOADED = Symbol("not loaded");
-
-const parentOf = async (instance: ComponentInstanceNode): Promise<unknown> => {
-  try {
-    return await instance.getParent();
-  } catch {
-    return NOT_LOADED;
-  }
-};
-
-const pageIdOf = async (
-  instance: ComponentInstanceNode
-): Promise<string | null> => {
-  try {
-    return await instance.getPluginData(STRUCTURED_DATA_PAGE_KEY);
-  } catch {
-    return null;
-  }
-};
-
 /** Removes nodes one at a time and skips any Framer can no longer find. */
 const removeEach = async (ids: readonly string[]): Promise<number> => {
   let removed = 0;
@@ -123,67 +101,6 @@ const removeEach = async (ids: readonly string[]): Promise<number> => {
     }
   }
   return removed;
-};
-
-/** Page id -> the StructuredData instance the plugin placed on it. */
-export const findPageInstances = async (
-  insertUrl: string | null
-): Promise<Map<string, ComponentInstanceNode>> => {
-  const instances = await framer.getNodesWithType("ComponentInstanceNode");
-  const tagged = instances.filter((instance) =>
-    isStructuredDataInstance(instance, insertUrl)
-  );
-  // A layer with no parent is not on any page, so Framer never publishes it.
-  // Leave it out, so its page shows "Missing" and Apply places it again.
-  const parents = await Promise.all(tagged.map(parentOf));
-  const ours = tagged.filter(
-    (_, index) => parents[index] !== null && parents[index] !== NOT_LOADED
-  );
-  const pageIds = await Promise.all(ours.map(pageIdOf));
-  const byPage = new Map<string, ComponentInstanceNode>();
-  for (const [index, instance] of ours.entries()) {
-    const pageId = pageIds[index];
-    if (pageId && !byPage.has(pageId)) {
-      byPage.set(pageId, instance);
-    }
-  }
-  return byPage;
-};
-
-/** Deletes plugin layers that sit on no page. Returns how many it removed. */
-export const removeLooseInstances = async (
-  insertUrl: string | null
-): Promise<number> => {
-  const instances = await framer.getNodesWithType("ComponentInstanceNode");
-  const tagged = instances.filter((instance) =>
-    isStructuredDataInstance(instance, insertUrl)
-  );
-  const parents = await Promise.all(tagged.map(parentOf));
-  // Only a node Framer loaded and found without a parent is loose. A node it
-  // could not load is skipped, never deleted.
-  const loose = tagged.filter((_, index) => parents[index] === null);
-  return await removeEach(loose.map((instance) => instance.id));
-};
-
-/**
- * Deletes extra plugin layers, so each page keeps exactly one. Returns how
- * many it removed.
- */
-export const removeDuplicateInstances = async (
-  insertUrl: string | null
-): Promise<number> => {
-  const instances = await framer.getNodesWithType("ComponentInstanceNode");
-  const tagged = instances.filter((instance) =>
-    isStructuredDataInstance(instance, insertUrl)
-  );
-  const pageIds = await Promise.all(tagged.map(pageIdOf));
-  const duplicates = findDuplicateInstanceIds(
-    tagged.map((instance, index) => ({
-      id: instance.id,
-      pageId: pageIds[index] ?? null,
-    }))
-  );
-  return await removeEach(duplicates);
 };
 
 const PARENT_RETRIES = 6;
@@ -226,6 +143,35 @@ const ownInstancesIn = async (
 };
 
 /**
+ * Our StructuredData layers in the page's frame. Reads only the page tree and
+ * the layers' controls, which Framer serves for every page, open or not.
+ * (Plugin data and parents load only on the open page, so they are not used
+ * here.) Returns an empty list when the page cannot be read.
+ */
+export const readPageLayers = async (
+  page: WebPageNode,
+  insertUrl: string | null
+): Promise<ComponentInstanceNode[]> => {
+  try {
+    return await ownInstancesIn(await findPageRoot(page), insertUrl);
+  } catch {
+    return [];
+  }
+};
+
+/** Tags the layer with its page id. A tag that fails is not an error. */
+const tagPage = async (
+  instance: ComponentInstanceNode,
+  pageId: string
+): Promise<void> => {
+  try {
+    await instance.setPluginData(STRUCTURED_DATA_PAGE_KEY, pageId);
+  } catch {
+    // The tag is only a hint; the page tree is what counts.
+  }
+};
+
+/**
  * Keeps one StructuredData layer in the page frame, removes the rest, and
  * writes the page's JSON and tag on the one kept. Returns it, or null when
  * the frame has none.
@@ -243,44 +189,25 @@ const keepOneIn = async (
   }
   await removeEach(extra.map((instance) => instance.id));
   await first.setAttributes({ controls: { json } });
-  await first.setPluginData(STRUCTURED_DATA_PAGE_KEY, pageId);
+  await tagPage(first, pageId);
   return first;
 };
 
-/** For a page already done: remove extra copies beside its layer. */
-export const tidyPage = async (
-  existing: ComponentInstanceNode,
-  insertUrl: string | null,
-  json: string,
-  pageId: string
-): Promise<void> => {
-  const parent = await parentOf(existing);
-  if (parent && parent !== NOT_LOADED && isFrameNode(parent)) {
-    await keepOneIn(parent, insertUrl, json, pageId);
-  }
-};
-
+/**
+ * Writes the page's JSON into its one StructuredData layer, adding the layer
+ * when the page frame has none and removing any extra copies.
+ */
 export const applyToPage = async ({
-  existing,
   insertUrl,
   json,
   page,
 }: {
-  existing: ComponentInstanceNode | undefined;
   insertUrl: string;
   json: string;
   page: WebPageNode;
 }): Promise<"added" | "updated"> => {
-  if (existing) {
-    await existing.setAttributes({ controls: { json } });
-    // Clear any extra copies sitting in the same page frame.
-    const parent = await parentOf(existing);
-    if (parent && parent !== NOT_LOADED && isFrameNode(parent)) {
-      await keepOneIn(parent, insertUrl, json, page.id);
-    }
-    return "updated";
-  }
-  // Framer only resolves a parent on the page that is open, so open it first.
+  // Framer only loads a layer (to edit, remove or tag it) on the page that is
+  // open, so open the page before any change.
   await framer.navigateTo(page.id, { select: false, zoomIntoView: false });
   const root = await findPageRoot(page);
   // The site-wide search can miss a layer on a page that was not loaded.
@@ -340,7 +267,7 @@ export const applyToPage = async ({
       throw new Error("the layer could not be placed inside the page frame");
     }
   }
-  await instance.setPluginData(STRUCTURED_DATA_PAGE_KEY, page.id);
+  await tagPage(instance, page.id);
   // Last guard: if anything above raced, leave exactly one copy.
   await keepOneIn(root, insertUrl, json, page.id);
   return "added";

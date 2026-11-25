@@ -123,6 +123,23 @@ export const pageSchemaStatus = (
   return stored === canonicalJson(nextJson) ? "done" : "outdated";
 };
 
+/**
+ * Status from every StructuredData layer found in the page frame. More than
+ * one copy counts as out of date, so Apply runs and removes the extras.
+ */
+export const pageLayerStatus = (
+  storedJsons: readonly unknown[],
+  nextJson: string
+): PageSchemaStatus => {
+  if (storedJsons.length === 0) {
+    return "missing";
+  }
+  if (storedJsons.length > 1) {
+    return "outdated";
+  }
+  return pageSchemaStatus(storedJsons[0], nextJson);
+};
+
 export const PAGE_STATUS_LABELS: Record<PageSchemaStatus, string> = {
   done: "Done",
   missing: "Missing",

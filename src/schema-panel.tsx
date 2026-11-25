@@ -35,11 +35,8 @@ import type { CollectionSchemaMapping } from "./lib/schema-config";
 import {
   applyToPage,
   ensureStructuredDataFile,
-  findPageInstances,
   readPageFaqs,
-  removeDuplicateInstances,
-  tidyPage,
-  removeLooseInstances,
+  readPageLayers,
   findStructuredDataFile,
   readInsertUrl,
 } from "./lib/structured-data-apply";
@@ -48,7 +45,7 @@ import {
   STRUCTURED_DATA_FILE_NAME,
   buildPageJson,
   countStatuses,
-  pageSchemaStatus,
+  pageLayerStatus,
 } from "./lib/structured-data-component";
 import type { PageSchemaStatus } from "./lib/structured-data-component";
 
@@ -222,7 +219,7 @@ export const SchemaPanel = () => {
         framer.getNodesWithType("WebPageNode"),
         findStructuredDataFile(),
       ]);
-      const instances = await findPageInstances(readInsertUrl(componentFile));
+      const scanUrl = readInsertUrl(componentFile);
 
       // Framer does not link a Collection to the page node that renders it, so
       // collect every templated path and match on name. Ambiguous cases are
@@ -300,13 +297,18 @@ export const SchemaPanel = () => {
         }
         const graph = buildPageGraph(config, content);
         const json = buildPageJson(graph);
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const layers = await readPageLayers(page, scanUrl);
         pages.push({
           graph,
           issues: validateGraph(graph, config),
           json,
           nodeId: page.id,
           path,
-          status: pageSchemaStatus(instances.get(page.id)?.controls.json, json),
+          status: pageLayerStatus(
+            layers.map((layer) => layer.controls.json),
+            json
+          ),
           title: content.title,
         });
       }
@@ -479,42 +481,35 @@ export const SchemaPanel = () => {
     try {
       const { created, insertUrl } = await ensureStructuredDataFile();
       setHasComponentFile(true);
-      // Clean up layers an earlier run left outside every page.
-      await removeLooseInstances(insertUrl);
-      // Older runs could add a second copy after the code file changed.
-      const removedDuplicates = await removeDuplicateInstances(insertUrl);
-      const [pageNodes, instances] = await Promise.all([
-        framer.getNodesWithType("WebPageNode"),
-        findPageInstances(insertUrl),
-      ]);
+      const pageNodes = await framer.getNodesWithType("WebPageNode");
       const nodesById = new Map(pageNodes.map((node) => [node.id, node]));
       let added = 0;
       let updated = 0;
+      let removedDuplicates = 0;
       const failures: string[] = [];
       const doneIds = new Set<string>();
       for (const page of staticPages) {
         const node = nodesById.get(page.nodeId);
-        const existing = instances.get(page.nodeId);
         if (!node) {
           failures.push(`${page.path}: page is gone, scan again`);
           continue;
         }
-        if (
-          existing &&
-          pageSchemaStatus(existing.controls.json, page.json) === "done"
-        ) {
-          // Done already, but an older run may have left extra copies.
-          // oxlint-disable-next-line eslint/no-await-in-loop
-          await tidyPage(existing, insertUrl, page.json, page.nodeId);
+        // Read the page's layers fresh from its page tree. One page at a
+        // time on purpose: this edits the user's canvas, and a partial
+        // failure is much easier to read in order.
+        // oxlint-disable-next-line eslint/no-await-in-loop
+        const layers = await readPageLayers(node, insertUrl);
+        const current = pageLayerStatus(
+          layers.map((layer) => layer.controls.json),
+          page.json
+        );
+        if (current === "done") {
           doneIds.add(page.nodeId);
           continue;
         }
         try {
-          // One page at a time on purpose: this edits the user's canvas, and
-          // a partial failure is much easier to read in order.
           // oxlint-disable-next-line eslint/no-await-in-loop
           const result = await applyToPage({
-            existing,
             insertUrl,
             json: page.json,
             page: node,
@@ -524,6 +519,7 @@ export const SchemaPanel = () => {
           } else {
             updated += 1;
           }
+          removedDuplicates += Math.max(0, layers.length - 1);
           doneIds.add(page.nodeId);
         } catch (pageError) {
           failures.push(`${page.path}: ${errorMessage(pageError)}`);

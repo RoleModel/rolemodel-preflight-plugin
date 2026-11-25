@@ -260,3 +260,14 @@ test("counts statuses", async () => {
     outdated: 1,
   });
 });
+
+test("page status comes from the layers in the page frame", async () => {
+  const { pageLayerStatus } = await lib;
+  const json = '{"@context":"https://schema.org"}';
+
+  assert.equal(pageLayerStatus([], json), "missing");
+  assert.equal(pageLayerStatus([json], json), "done");
+  assert.equal(pageLayerStatus(['{"a":1}'], json), "outdated");
+  // Extra copies need Apply, even when one of them is right.
+  assert.equal(pageLayerStatus([json, json, json], json), "outdated");
+});
