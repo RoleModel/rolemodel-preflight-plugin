@@ -991,139 +991,39 @@ export interface PathGraphEntry {
   graph: SchemaGraph;
 }
 
-const INJECTOR_NOTE = [
-  "<!-- RoleModel Preflight: per-path structured data.",
-  "     Generated — edit in the plugin, not here.",
-  "     Note: this part is applied at runtime, so crawlers that do not execute",
-  "     JavaScript see only the site graph above. -->",
-].join("\n");
-
-/**
- * Runtime injector for every path in the site.
- *
- * The graph map is emitted as `<script type="application/json">` rather than a
- * JS object literal: the browser skips it during JS parsing entirely and we pay
- * one JSON.parse only on the page actually being viewed. At ~300KB raw this is
- * the difference between data and 300KB of source to parse.
- *
- * Deliberately different from the generator this replaces: no console logging,
- * and no 100ms polling loop — it hooks the History API and `popstate` instead,
- * so it costs nothing between navigations.
- */
-export const buildPathInjectorSnippet = (
-  entries: readonly PathGraphEntry[]
-): string => {
-  const map: Record<string, unknown> = {};
-  for (const entry of entries) {
-    map[normalizePath(entry.path)] = entry.graph;
-  }
-  const payload = escapeJsonForScript(JSON.stringify(map));
-
-  const script = [
-    "(function () {",
-    '  "use strict";',
-    '  var DATA_ID = "rm-preflight-jsonld-data";',
-    '  var MARKER = "data-rm-preflight-jsonld";',
-    "  var graphs = null;",
-    "  function load() {",
-    "    if (graphs) {",
-    "      return graphs;",
-    "    }",
-    "    var node = document.getElementById(DATA_ID);",
-    "    try {",
-    "      graphs = node ? JSON.parse(node.textContent) : {};",
-    "    } catch (error) {",
-    "      graphs = {};",
-    "    }",
-    "    return graphs;",
-    "  }",
-    "  function render() {",
-    "    var existing = document.querySelectorAll('script[' + MARKER + ']');",
-    "    for (var i = 0; i < existing.length; i++) {",
-    "      existing[i].remove();",
-    "    }",
-    '    var path = window.location.pathname.replace(/\\/+$/, "") || "/";',
-    "    var graph = load()[path];",
-    "    if (!graph) {",
-    "      return;",
-    "    }",
-    '    var script = document.createElement("script");',
-    '    script.type = "application/ld+json";',
-    '    script.setAttribute(MARKER, "true");',
-    "    script.textContent = JSON.stringify(graph);",
-    "    document.head.appendChild(script);",
-    "  }",
-    "  function hook(name) {",
-    "    var original = window.history[name];",
-    "    if (typeof original !== 'function') {",
-    "      return;",
-    "    }",
-    "    window.history[name] = function () {",
-    "      var result = original.apply(this, arguments);",
-    "      render();",
-    "      return result;",
-    "    };",
-    "  }",
-    '  hook("pushState");',
-    '  hook("replaceState");',
-    '  window.addEventListener("popstate", render);',
-    "  render();",
-    "})();",
+const renderPageSnippet = (path: string, graph: SchemaGraph): string =>
+  [
+    `<!-- RoleModel Preflight: structured data for ${normalizePath(path)}. Generated. Edit in the plugin, not here. -->`,
+    renderJsonLdScript(graph, false),
   ].join("\n");
 
-  return [
-    INJECTOR_NOTE,
-    `<script id="rm-preflight-jsonld-data" type="application/json">${payload}</script>`,
-    `<script>\n${script}\n</script>`,
-  ].join("\n");
-};
-
 /**
- * What to paste into a single page's Page Settings > Custom Code (head).
- * This is the static, crawler-safe path for pages that are not CMS-driven.
+ * One static page's structured data, ready for that page's
+ * Page Settings > Custom Code (end of head).
+ *
+ * A manual fallback. The panel puts each page's graph in a StructuredData code
+ * component instead (see structured-data-component.ts), because the plugin
+ * API can only write SITE-wide custom code, never one page's.
+ *
+ * Compact JSON on purpose: this ships on a real page, and nobody reads it there.
  */
 export const buildPageCustomCode = (
   config: SchemaSiteConfig,
   page: PageContent,
   options: BuildPageGraphOptions = {}
-): string => renderJsonLdScript(buildPageGraph(config, page, options));
+): string =>
+  renderPageSnippet(page.path, buildPageGraph(config, page, options));
 
 /**
  * The value written into a CMS item's schema field. The collection page
  * template renders it with a `{{field}}` binding, which Framer resolves
- * server-side — so CMS pages get static, per-item structured data.
+ * server-side, so CMS pages get static, per-item structured data.
  */
 export const buildCmsFieldValue = (
   config: SchemaSiteConfig,
   page: PageContent,
   options: BuildPageGraphOptions = {}
 ): string => serializeGraph(buildPageGraph(config, page, options), false);
-
-/**
- * The single snippet for Site Settings > Custom Code (head).
- *
- * Two parts, deliberately:
- *  - The site graph is emitted as a real `<script type="application/ld+json">`,
- *    so it is in the static HTML of every page. Crawlers that never run JS —
- *    which is most LLM crawlers — still get Organization, WebSite and the
- *    service/work index.
- *  - Page-specific nodes follow in a small injector, because a site-wide
- *    snippet is byte-identical on every page and cannot vary any other way.
- *
- * CMS pages are deliberately NOT included. They get fully static per-item
- * output through their collection's schema field, and inlining 100+ item
- * graphs here would ship a quarter-megabyte of JSON to every visitor.
- */
-export const buildCombinedSiteCustomCode = (
-  config: SchemaSiteConfig,
-  pageEntries: readonly PathGraphEntry[]
-): string => {
-  const parts = [buildSiteWideCustomCode(config)];
-  if (pageEntries.length > 0) {
-    parts.push(buildPathInjectorSnippet(pageEntries));
-  }
-  return parts.join("\n\n");
-};
 
 const BYTES_PER_KB = 1024;
 

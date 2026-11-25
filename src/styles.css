@@ -1044,3 +1044,31 @@ select.font-manager__input {
   margin-top: 10px;
   padding-top: 10px;
 }
+
+.schema__page-status {
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 8px;
+  white-space: nowrap;
+}
+
+.schema__page-status--done {
+  background: rgba(22, 163, 74, 0.12);
+  color: rgb(21, 128, 61);
+}
+
+.schema__page-status--missing {
+  background: rgba(220, 38, 38, 0.1);
+  color: rgb(153, 27, 27);
+}
+
+.schema__page-status--outdated {
+  background: rgba(217, 119, 6, 0.12);
+  color: rgb(146, 64, 14);
+}
+
+details.schema__section > summary {
+  cursor: pointer;
+  font-weight: 600;
+}

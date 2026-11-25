@@ -344,37 +344,6 @@ test("does not flag sameAs profile urls as origin leaks", async () => {
   assert.deepEqual(validateGraph(buildSiteGraph(config), config), []);
 });
 
-test("site-wide custom code is a static ld+json script", async () => {
-  const { buildSiteWideCustomCode } = await modulePromise;
-  const code = buildSiteWideCustomCode(CONFIG);
-
-  assert.match(code, /<script type="application\/ld\+json">/u);
-  assert.match(code, /"@type": "Organization"/u);
-  assert.ok(!code.includes("document.createElement"));
-});
-
-test("injector snippet keys paths and avoids polling", async () => {
-  const { buildPathInjectorSnippet, buildPageGraph } = await modulePromise;
-
-  const snippet = buildPathInjectorSnippet([
-    {
-      graph: buildPageGraph(CONFIG, {
-        description:
-          "A description long enough to avoid the thin-copy warning.",
-        path: "/about/",
-        source: "canvas",
-        title: "About",
-      }),
-      path: "/about/",
-    },
-  ]);
-
-  assert.match(snippet, /"\/about":/u);
-  assert.ok(!snippet.includes("setInterval"));
-  assert.ok(!snippet.includes("console.log"));
-  assert.match(snippet, /popstate/u);
-});
-
 test("cms field value is compact single-line json", async () => {
   const { buildCmsFieldValue } = await modulePromise;
 
@@ -389,63 +358,76 @@ test("cms field value is compact single-line json", async () => {
   assert.equal(JSON.parse(value)["@context"], "https://schema.org");
 });
 
-test("combined snippet is static site graph plus a page injector", async () => {
-  const { buildCombinedSiteCustomCode, buildPageGraph } = await modulePromise;
-
-  const page = {
-    description: "A description long enough to clear the thin-copy warning.",
-    path: "/about",
-    source: "canvas",
-    title: "About",
-  };
-  const combined = buildCombinedSiteCustomCode(CONFIG, [
-    { graph: buildPageGraph(CONFIG, page), path: "/about" },
-  ]);
-
-  // Organization must be in a real ld+json tag that precedes any JS.
-  const dataStart = combined.indexOf('<script id="rm-preflight-jsonld-data"');
-  const staticPart = combined.slice(0, dataStart);
-  assert.match(staticPart, /<script type="application\/ld\+json">/u);
-  assert.match(staticPart, /"@type": "Organization"/u);
-  assert.ok(!staticPart.includes("document.createElement"));
-  assert.match(combined, /"\/about":/u);
-});
-
-test("combined snippet omits the injector when there are no pages", async () => {
-  const { buildCombinedSiteCustomCode } = await modulePromise;
-  const combined = buildCombinedSiteCustomCode(CONFIG, []);
-
-  assert.ok(!combined.includes("popstate"));
-});
-
 test("estimates snippet size in kb", async () => {
   const { estimateSnippetKb } = await modulePromise;
 
   assert.equal(estimateSnippetKb("a".repeat(2048)), 2);
 });
 
-test("page graphs ride in a parseable application/json block", async () => {
-  const { buildCombinedSiteCustomCode, buildPageGraph } = await modulePromise;
+const ABOUT_PAGE = {
+  description: "A description long enough to clear the thin-copy warning.",
+  path: "/about/",
+  source: "canvas",
+  title: "About",
+};
 
-  const page = {
-    description: "A description long enough to clear the thin-copy warning.",
-    path: "/about",
-    source: "canvas",
-    title: "About",
-  };
-  const combined = buildCombinedSiteCustomCode(CONFIG, [
-    { graph: buildPageGraph(CONFIG, page), path: "/about" },
-  ]);
+const LD_JSON_PATTERN =
+  /<script type="application\/ld\+json">\n(?<json>[\s\S]*?)\n<\/script>/gu;
 
-  const match = combined.match(
-    /<script id="rm-preflight-jsonld-data" type="application\/json">(?<payload>[\s\S]*?)<\/script>/u
+const ldJsonBlocks = (html) =>
+  [...html.matchAll(LD_JSON_PATTERN)].map((match) =>
+    JSON.parse(match.groups.json)
   );
-  assert.ok(match);
-  const parsed = JSON.parse(match.groups.payload);
-  assert.equal(
-    parsed["/about"]["@graph"][0].url,
-    "https://rolemodelsoftware.com/about"
-  );
+
+test("site-wide snippet holds no per-page data and no runtime script", async () => {
+  const { buildSiteWideCustomCode } = await modulePromise;
+  const code = buildSiteWideCustomCode(CONFIG);
+
+  assert.ok(!code.includes("rm-preflight-jsonld-data"));
+  assert.ok(!code.includes('application/json"'));
+  assert.ok(!code.includes("pushState"));
+  assert.ok(!code.includes("popstate"));
+  assert.ok(!code.includes("<script>"));
+  const blocks = ldJsonBlocks(code);
+  assert.equal(blocks.length, 1);
+  const types = new Set(blocks[0]["@graph"].map((node) => node["@type"]));
+  assert.ok(types.has("Organization"));
+  assert.ok(!types.has("WebPage"));
+  assert.ok(!types.has("BreadcrumbList"));
+});
+
+test("page snippet is one static ld+json script for that page only", async () => {
+  const { buildPageCustomCode } = await modulePromise;
+  const snippet = buildPageCustomCode(CONFIG, ABOUT_PAGE);
+
+  assert.ok(!snippet.includes("<script>"));
+  assert.ok(!snippet.includes("document."));
+  assert.match(snippet, /structured data for \/about\./u);
+  const blocks = ldJsonBlocks(snippet);
+  assert.equal(blocks.length, 1);
+  const urls = blocks[0]["@graph"].map((node) => node.url).filter(Boolean);
+  assert.deepEqual([...new Set(urls)], ["https://rolemodelsoftware.com/about"]);
+  assert.ok(!snippet.includes("/services"));
+});
+
+test("page snippet json is compact and escapes a closing script tag", async () => {
+  const { buildPageCustomCode } = await modulePromise;
+  const snippet = buildPageCustomCode(CONFIG, {
+    ...ABOUT_PAGE,
+    description: "Ends early </script><script>alert(1)</script> if unescaped.",
+  });
+
+  const json = snippet.split("\n").at(-2);
+  assert.ok(json.startsWith("{"));
+  assert.ok(!json.includes("</script"));
+  assert.equal(ldJsonBlocks(snippet).length, 1);
+});
+
+test("removed exports for the runtime injector are gone", async () => {
+  const schema = await modulePromise;
+
+  assert.equal(schema.buildPathInjectorSnippet, undefined);
+  assert.equal(schema.buildCombinedSiteCustomCode, undefined);
 });
 
 test("cms template keeps {{Field}} bindings intact", async () => {

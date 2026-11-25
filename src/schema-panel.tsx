@@ -4,8 +4,8 @@ import React, { useCallback, useMemo, useState } from "react";
 import {
   buildCmsFieldValue,
   buildCmsTemplateSnippet,
-  buildCombinedSiteCustomCode,
   buildPageGraph,
+  buildSiteWideCustomCode,
   classifyPath,
   estimateSnippetKb,
   serializeGraph,
@@ -32,6 +32,22 @@ import {
   saveSchemaConfig,
 } from "./lib/schema-config";
 import type { CollectionSchemaMapping } from "./lib/schema-config";
+import {
+  applyToPage,
+  ensureStructuredDataFile,
+  findPageInstances,
+  removeLooseInstances,
+  findStructuredDataFile,
+  readInsertUrl,
+} from "./lib/structured-data-apply";
+import {
+  PAGE_STATUS_LABELS,
+  STRUCTURED_DATA_FILE_NAME,
+  buildPageJson,
+  countStatuses,
+  pageSchemaStatus,
+} from "./lib/structured-data-component";
+import type { PageSchemaStatus } from "./lib/structured-data-component";
 
 interface FieldOption {
   id: string;
@@ -46,9 +62,13 @@ interface CollectionRow {
 }
 
 interface StaticPageRow {
+  nodeId: string;
   path: string;
   title: string;
   graph: PathGraphEntry["graph"];
+  /** The `json` control value this page should have. */
+  json: string;
+  status: PageSchemaStatus;
   issues: SchemaIssue[];
 }
 
@@ -114,6 +134,14 @@ const errorMessage = (error: unknown): string =>
 export const SchemaPanel = () => {
   const canSetCustomCode = useIsAllowedTo("setCustomCode");
   const canUpdateItems = useIsAllowedTo("CollectionItem.setAttributes");
+  const canApplyToPages = useIsAllowedTo(
+    "createCodeFile",
+    "CodeFile.setFileContent",
+    "addComponentInstance",
+    "setParent",
+    "Node.setAttributes",
+    "Node.setPluginData"
+  );
 
   const [config, setConfig] = useState<SchemaSiteConfig>(
     readStoredSchemaConfig
@@ -121,22 +149,24 @@ export const SchemaPanel = () => {
   const [collections, setCollections] = useState<CollectionRow[]>([]);
   const [staticPages, setStaticPages] = useState<StaticPageRow[]>([]);
   const [cmsPreview, setCmsPreview] = useState<CmsPreviewRow[]>([]);
-  const [cmsEntries, setCmsEntries] = useState<PathGraphEntry[]>([]);
   const [showCmsWrite, setShowCmsWrite] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
+  const [hasComponentFile, setHasComponentFile] = useState<boolean | null>(
+    null
+  );
 
   const siteCustomCode = useMemo(
-    () =>
-      buildCombinedSiteCustomCode(config, [
-        ...staticPages.map((page) => ({ graph: page.graph, path: page.path })),
-        ...cmsEntries,
-      ]),
-    [config, staticPages, cmsEntries]
+    () => buildSiteWideCustomCode(config),
+    [config]
+  );
+
+  const statusCounts = useMemo(
+    () => countStatuses(staticPages.map((page) => page.status)),
+    [staticPages]
   );
 
   const snippetKb = useMemo(
@@ -184,10 +214,12 @@ export const SchemaPanel = () => {
     setStatus(null);
     try {
       const stored = readStoredCollectionMappings();
-      const [allCollections, pageNodes] = await Promise.all([
+      const [allCollections, pageNodes, componentFile] = await Promise.all([
         framer.getCollections(),
         framer.getNodesWithType("WebPageNode"),
+        findStructuredDataFile(),
       ]);
+      const instances = await findPageInstances(readInsertUrl(componentFile));
 
       // Framer does not link a Collection to the page node that renders it, so
       // collect every templated path and match on name. Ambiguous cases are
@@ -208,7 +240,7 @@ export const SchemaPanel = () => {
       );
 
       const rows: CollectionRow[] = [];
-      const entries: PathGraphEntry[] = [];
+      let cmsPageCount = 0;
       for (const { collection, fields, items } of loaded) {
         const existing = stored.find(
           (entry) => entry.collectionId === collection.id
@@ -235,16 +267,10 @@ export const SchemaPanel = () => {
         };
         rows.push({ fields, itemCount: items.length, mapping });
 
-        // CMS items go into the site snippet too, so every URL is covered with
-        // no manual step. Reading the CMS is safe — nothing is written back.
-        if (mapping.pathPrefix && mapping.titleFieldId) {
-          for (const item of items) {
-            const content = buildPageContentFromCmsItem({ item, mapping });
-            entries.push({
-              graph: buildPageGraph(config, content, { kind: mapping.kind }),
-              path: content.path,
-            });
-          }
+        // CMS items get their data from the collection template snippet,
+        // which Framer fills per item on the server. Count them for the status.
+        if (mapping.pathPrefix) {
+          cmsPageCount += items.length;
         }
       }
 
@@ -264,10 +290,14 @@ export const SchemaPanel = () => {
               : config.organizationName,
         };
         const graph = buildPageGraph(config, content);
+        const json = buildPageJson(graph);
         pages.push({
           graph,
           issues: validateGraph(graph, config),
+          json,
+          nodeId: page.id,
           path,
+          status: pageSchemaStatus(instances.get(page.id)?.controls.json, json),
           title: content.title,
         });
       }
@@ -275,12 +305,10 @@ export const SchemaPanel = () => {
 
       setCollections(rows);
       setStaticPages(pages);
-      setCmsEntries(entries);
+      setHasComponentFile(componentFile !== null);
       saveCollectionMappings(rows.map((row) => row.mapping));
       setStatus(
-        `Found ${pages.length} static page(s), ${rows.length} collection(s), ${entries.length} CMS page(s) — ${
-          pages.length + entries.length
-        } URLs covered by the site snippet. Nothing was written; this only reads.`
+        `Found ${pages.length} static page(s) and ${rows.length} collection(s) with ${cmsPageCount} CMS page(s). Nothing was written; this only reads.`
       );
     } catch (scanError) {
       setError(`Scan failed: ${errorMessage(scanError)}`);
@@ -424,9 +452,7 @@ export const SchemaPanel = () => {
         location: "headStart",
       });
       setStatus(
-        `Site snippet written (${snippetKb} KB, ${
-          staticPages.length + cmsEntries.length
-        } page(s)). Republish the site for it to go live.`
+        `Site snippet written (${snippetKb} KB, Organization and WebSite only). This replaces the old all-pages snippet. Republish the site for it to go live.`
       );
       framer.notify("Site snippet written to custom code.", {
         variant: "success",
@@ -436,7 +462,101 @@ export const SchemaPanel = () => {
     } finally {
       setBusy(null);
     }
-  }, [siteCustomCode, snippetKb, staticPages.length, cmsEntries.length]);
+  }, [siteCustomCode, snippetKb]);
+
+  const applyToAllPages = useCallback(async () => {
+    setBusy("pages");
+    setError(null);
+    try {
+      const { created, insertUrl } = await ensureStructuredDataFile();
+      setHasComponentFile(true);
+      // Clean up layers an earlier run left outside every page.
+      await removeLooseInstances(insertUrl);
+      const [pageNodes, instances] = await Promise.all([
+        framer.getNodesWithType("WebPageNode"),
+        findPageInstances(insertUrl),
+      ]);
+      const nodesById = new Map(pageNodes.map((node) => [node.id, node]));
+      let added = 0;
+      let updated = 0;
+      const failures: string[] = [];
+      const doneIds = new Set<string>();
+      for (const page of staticPages) {
+        const node = nodesById.get(page.nodeId);
+        const existing = instances.get(page.nodeId);
+        if (!node) {
+          failures.push(`${page.path}: page is gone, scan again`);
+          continue;
+        }
+        if (pageSchemaStatus(existing?.controls.json, page.json) === "done") {
+          doneIds.add(page.nodeId);
+          continue;
+        }
+        try {
+          // One page at a time on purpose: this edits the user's canvas, and
+          // a partial failure is much easier to read in order.
+          // oxlint-disable-next-line eslint/no-await-in-loop
+          const result = await applyToPage({
+            existing,
+            insertUrl,
+            json: page.json,
+            page: node,
+          });
+          if (result === "added") {
+            added += 1;
+          } else {
+            updated += 1;
+          }
+          doneIds.add(page.nodeId);
+        } catch (pageError) {
+          failures.push(`${page.path}: ${errorMessage(pageError)}`);
+        }
+      }
+      setStaticPages((current) =>
+        current.map((page) =>
+          doneIds.has(page.nodeId) ? { ...page, status: "done" } : page
+        )
+      );
+      setStatus(
+        [
+          created ? `Added the ${STRUCTURED_DATA_FILE_NAME} code file.` : "",
+          `Added to ${added} page(s). Updated ${updated} page(s). ${
+            doneIds.size - added - updated
+          } page(s) were already done.`,
+          ...(failures.length > 0
+            ? [
+                `Failed (${failures.length}) - first ${Math.min(
+                  failures.length,
+                  FAILURE_DETAIL_LIMIT
+                )}:`,
+                ...failures.slice(0, FAILURE_DETAIL_LIMIT),
+              ]
+            : []),
+          "Publish the site for it to go live.",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      );
+      framer.notify(
+        failures.length > 0
+          ? `Structured data: ${failures.length} page(s) failed.`
+          : "Structured data is on every static page.",
+        { variant: failures.length > 0 ? "warning" : "success" }
+      );
+    } catch (applyError) {
+      setError(`Couldn't apply to pages: ${errorMessage(applyError)}`);
+    } finally {
+      setBusy(null);
+    }
+  }, [staticPages]);
+
+  const openPage = useCallback(async (nodeId: string) => {
+    try {
+      await framer.navigateTo(nodeId);
+    } catch (navigateError) {
+      setError(`Couldn't open the page: ${errorMessage(navigateError)}`);
+    }
+  }, []);
 
   const totalIssues = useMemo(
     () =>
@@ -451,9 +571,10 @@ export const SchemaPanel = () => {
         <div>
           <div className="panel-label">Structured data</div>
           <div className="panel-muted">
-            Reads your pages and CMS collections and generates JSON-LD for every
-            URL on the site. The output is one snippet for Site Settings →
-            Custom Code. It does not modify any page or CMS content.
+            Gives every page its own JSON-LD. Static pages get a hidden
+            StructuredData component that Framer renders into the page HTML. The
+            site snippet holds the organization. CMS collections use one
+            template snippet each.
           </div>
         </div>
       </div>
@@ -466,13 +587,6 @@ export const SchemaPanel = () => {
           type="button"
         >
           {scanning ? "Scanning…" : "Scan project"}
-        </button>
-        <button
-          className="btn btn--ghost"
-          onClick={() => setShowSettings((current) => !current)}
-          type="button"
-        >
-          {showSettings ? "Hide organization details" : "Organization details"}
         </button>
         <button
           className="btn btn--ghost"
@@ -495,7 +609,84 @@ export const SchemaPanel = () => {
         </div>
       ) : null}
 
-      {showSettings ? (
+      {staticPages.length > 0 ? (
+        <div className="schema__section">
+          <div className="schema__section-head">
+            <span>Pages</span>
+            <span className="panel-muted">
+              {statusCounts.done} done · {statusCounts.missing} missing ·{" "}
+              {statusCounts.outdated} out of date
+            </span>
+          </div>
+          <div className="panel-muted">
+            Apply puts a hidden StructuredData component on each page and fills
+            in that page’s JSON-LD. Run it again after content changes; it
+            updates the same component and never adds a second one.
+            {hasComponentFile === false
+              ? ` The first run also adds the ${STRUCTURED_DATA_FILE_NAME} code file.`
+              : ""}
+          </div>
+          <div className="schema__actions">
+            <button
+              className="btn btn--primary"
+              disabled={
+                !canApplyToPages ||
+                busy === "pages" ||
+                statusCounts.done === staticPages.length
+              }
+              onClick={() => void applyToAllPages()}
+              type="button"
+            >
+              {busy === "pages"
+                ? "Applying…"
+                : `Apply to all pages (${
+                    staticPages.length - statusCounts.done
+                  })`}
+            </button>
+          </div>
+          {canApplyToPages ? null : (
+            <div className="panel-muted">
+              You don’t have permission to add code files or edit pages in this
+              project.
+            </div>
+          )}
+          {staticPages.map((page) => (
+            <div className="schema__row" key={page.path}>
+              <div className="schema__row-head">
+                <span>
+                  {page.path} · {classifyPath(page.path)}
+                </span>
+                <span
+                  className={`schema__page-status schema__page-status--${page.status}`}
+                >
+                  {PAGE_STATUS_LABELS[page.status]}
+                </span>
+              </div>
+              <div className="schema__actions">
+                <button
+                  className="btn btn--ghost btn--small"
+                  onClick={() => void openPage(page.nodeId)}
+                  type="button"
+                >
+                  Open page
+                </button>
+              </div>
+              {page.issues.map((issue) => (
+                <div
+                  className="schema__issue"
+                  key={`${page.path}-${issue.message}`}
+                >
+                  {issue.severity === "error" ? "Error" : "Warning"}:{" "}
+                  {issue.message}
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+      ) : null}
+
+      <details className="schema__section">
+        <summary>Company details</summary>
         <div className="check-grid">
           <label>
             <span>Canonical origin</span>
@@ -557,20 +748,20 @@ export const SchemaPanel = () => {
             />
           </label>
         </div>
-      ) : null}
+      </details>
 
       <div className="schema__section">
         <div className="schema__section-head">
           <span>Site snippet</span>
           <span className="panel-muted">
-            {staticPages.length + cmsEntries.length} page(s) · {snippetKb} KB
+            Organization + WebSite · {snippetKb} KB
           </span>
         </div>
         <div className="panel-muted">
-          Paste into Site Settings → Custom Code (head), or let the plugin write
-          it for you. Organization and WebSite are emitted as static JSON-LD;
-          the per-page graphs sit in a JSON block and the matching one is
-          applied on load, since a site-wide snippet is identical on every page.
+          Goes on every page, so it holds only the organization and the website.
+          Let the plugin write it, or paste it into Site Settings → Custom Code
+          (head). Writing it replaces the old snippet that held every page’s
+          data.
         </div>
         <div className="schema__actions">
           <button
@@ -579,11 +770,7 @@ export const SchemaPanel = () => {
             onClick={() => void publishSiteGraph()}
             type="button"
           >
-            {busy === "site"
-              ? "Writing…"
-              : `Write site snippet (${
-                  staticPages.length + cmsEntries.length
-                } page(s))`}
+            {busy === "site" ? "Writing…" : "Write site snippet"}
           </button>
           <button
             className="btn btn--ghost"
@@ -838,13 +1025,14 @@ export const SchemaPanel = () => {
               />
             </label>
             <div className="panel-muted">
-              These items are already covered by the site snippet above —
-              nothing here is required. Optional upgrade: paste this into the
+              CMS pages cannot use the component: the plugin API cannot bind a
+              component’s control to a CMS field. So paste this once into the
               collection’s <strong>page template</strong> → Page Settings →
               Custom Code, end of <code>&lt;head&gt;</code> (not the index
-              page). Framer fills in each {"{{Field}}"} per item, which puts the
-              JSON-LD in the static HTML so crawlers that skip JavaScript see it
-              too. One paste per collection, then it stays current on its own.
+              page). Framer fills in each {"{{Field}}"} per item, so every item
+              page has only its own JSON-LD in the static HTML. One paste per
+              collection, then it stays current on its own. Skip it if the
+              template already has its own JSON-LD.
             </div>
             <div className="schema__actions">
               <button
@@ -930,40 +1118,6 @@ export const SchemaPanel = () => {
                 </div>
               ))}
               <pre className="schema__code">{item.value}</pre>
-            </div>
-          ))}
-        </div>
-      ) : null}
-
-      {staticPages.length > 0 ? (
-        <div className="schema__section">
-          <div className="schema__section-head">
-            <span>Static pages covered</span>
-            <span className="panel-muted">
-              Included in the site snippet above — nothing to paste per page.
-            </span>
-          </div>
-          {staticPages.map((page) => (
-            <div className="schema__row" key={page.path}>
-              <div className="schema__row-head">
-                <span>
-                  {page.path} · {classifyPath(page.path)}
-                </span>
-                <span className="panel-muted">
-                  {page.issues.length === 0
-                    ? "OK"
-                    : `${page.issues.length} issue(s)`}
-                </span>
-              </div>
-              {page.issues.map((issue) => (
-                <div
-                  className="schema__issue"
-                  key={`${page.path}-${issue.message}`}
-                >
-                  {issue.severity === "error" ? "Error" : "Warning"}:{" "}
-                  {issue.message}
-                </div>
-              ))}
             </div>
           ))}
         </div>
