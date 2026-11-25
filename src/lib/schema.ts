@@ -88,6 +88,8 @@ export interface SchemaSiteConfig {
   address?: PostalAddressConfig;
   /** Profile/citation URLs that corroborate the entity (LinkedIn, Clutch, etc). */
   sameAs?: string[];
+  /** Who started the organization. Emitted as schema.org Person nodes. */
+  founders?: { name: string; url?: string }[];
   /** Topics the organization is an authority on — read directly by answer engines. */
   knowsAbout?: string[];
   areaServed?: string[];
@@ -422,6 +424,9 @@ export const buildOrganizationNode = (config: SchemaSiteConfig): JsonLdNode => {
     contactPoint,
     description: config.description,
     email: config.email,
+    founder: config.founders?.map((founder) =>
+      compactNode({ "@type": "Person", name: founder.name, url: founder.url })
+    ),
     foundingDate: config.foundingDate,
     knowsAbout: config.knowsAbout,
     legalName: config.legalName,

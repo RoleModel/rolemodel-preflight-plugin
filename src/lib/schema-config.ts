@@ -19,6 +19,7 @@ export const DEFAULT_SCHEMA_CONFIG: SchemaSiteConfig = {
   description:
     "RoleModel Software is a custom software development partner that builds software fitted to how a business actually works, in close collaboration with the people who run it.",
   email: "consult@rolemodelsoftware.com",
+  founders: [{ name: "Ken Auer" }],
   foundingDate: "1997",
   knowsAbout: [
     "Custom software development",
@@ -31,6 +32,11 @@ export const DEFAULT_SCHEMA_CONFIG: SchemaSiteConfig = {
   legalName: "RoleModel Software, Inc.",
   organizationName: "RoleModel Software",
   origin: "https://rolemodelsoftware.com",
+  sameAs: [
+    "https://www.linkedin.com/company/rolemodel-software",
+    "https://clutch.co/profile/rolemodel-software",
+    "https://www.youtube.com/channel/UCqIFDQAE8pKIqlVmqDE3FhA",
+  ],
   telephone: "+1-919-557-7550",
 };
 
