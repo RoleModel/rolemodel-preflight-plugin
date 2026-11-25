@@ -208,6 +208,58 @@ type AddInstanceOptions = Parameters<typeof framer.addComponentInstance>[0] & {
   parentId?: string;
 };
 
+/** Our StructuredData layers placed directly in this page frame. */
+const ownInstancesIn = async (
+  root: FrameNode,
+  insertUrl: string | null
+): Promise<ComponentInstanceNode[]> => {
+  try {
+    const children = await root.getChildren();
+    return children.filter(
+      (child): child is ComponentInstanceNode =>
+        isComponentInstanceNode(child) &&
+        isStructuredDataInstance(child, insertUrl)
+    );
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * Keeps one StructuredData layer in the page frame, removes the rest, and
+ * writes the page's JSON and tag on the one kept. Returns it, or null when
+ * the frame has none.
+ */
+const keepOneIn = async (
+  root: FrameNode,
+  insertUrl: string | null,
+  json: string,
+  pageId: string
+): Promise<ComponentInstanceNode | null> => {
+  const ours = await ownInstancesIn(root, insertUrl);
+  const [first, ...extra] = ours;
+  if (!first) {
+    return null;
+  }
+  await removeEach(extra.map((instance) => instance.id));
+  await first.setAttributes({ controls: { json } });
+  await first.setPluginData(STRUCTURED_DATA_PAGE_KEY, pageId);
+  return first;
+};
+
+/** For a page already done: remove extra copies beside its layer. */
+export const tidyPage = async (
+  existing: ComponentInstanceNode,
+  insertUrl: string | null,
+  json: string,
+  pageId: string
+): Promise<void> => {
+  const parent = await parentOf(existing);
+  if (parent && parent !== NOT_LOADED && isFrameNode(parent)) {
+    await keepOneIn(parent, insertUrl, json, pageId);
+  }
+};
+
 export const applyToPage = async ({
   existing,
   insertUrl,
@@ -221,11 +273,21 @@ export const applyToPage = async ({
 }): Promise<"added" | "updated"> => {
   if (existing) {
     await existing.setAttributes({ controls: { json } });
+    // Clear any extra copies sitting in the same page frame.
+    const parent = await parentOf(existing);
+    if (parent && parent !== NOT_LOADED && isFrameNode(parent)) {
+      await keepOneIn(parent, insertUrl, json, page.id);
+    }
     return "updated";
   }
   // Framer only resolves a parent on the page that is open, so open it first.
   await framer.navigateTo(page.id, { select: false, zoomIntoView: false });
   const root = await findPageRoot(page);
+  // The site-wide search can miss a layer on a page that was not loaded.
+  // Look in the page frame itself before adding one.
+  if (await keepOneIn(root, insertUrl, json, page.id)) {
+    return "updated";
+  }
   const attributes = {
     ...STRUCTURED_DATA_INSTANCE_ATTRIBUTES,
     controls: { json },
@@ -242,6 +304,15 @@ export const applyToPage = async ({
     null;
   let lastError: unknown = null;
   for (let attempt = 0; attempt < PARENT_RETRIES && !instance; attempt += 1) {
+    // A failed attempt can still have created the layer. Reuse it rather than
+    // adding another copy on the retry.
+    if (attempt > 0) {
+      // oxlint-disable-next-line eslint/no-await-in-loop
+      const made = await keepOneIn(root, insertUrl, json, page.id);
+      if (made) {
+        return "added";
+      }
+    }
     try {
       // oxlint-disable-next-line eslint/no-await-in-loop
       instance = await framer.addComponentInstance(options);
@@ -270,6 +341,8 @@ export const applyToPage = async ({
     }
   }
   await instance.setPluginData(STRUCTURED_DATA_PAGE_KEY, page.id);
+  // Last guard: if anything above raced, leave exactly one copy.
+  await keepOneIn(root, insertUrl, json, page.id);
   return "added";
 };
 

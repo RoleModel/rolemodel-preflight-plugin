@@ -38,6 +38,7 @@ import {
   findPageInstances,
   readPageFaqs,
   removeDuplicateInstances,
+  tidyPage,
   removeLooseInstances,
   findStructuredDataFile,
   readInsertUrl,
@@ -498,7 +499,13 @@ export const SchemaPanel = () => {
           failures.push(`${page.path}: page is gone, scan again`);
           continue;
         }
-        if (pageSchemaStatus(existing?.controls.json, page.json) === "done") {
+        if (
+          existing &&
+          pageSchemaStatus(existing.controls.json, page.json) === "done"
+        ) {
+          // Done already, but an older run may have left extra copies.
+          // oxlint-disable-next-line eslint/no-await-in-loop
+          await tidyPage(existing, insertUrl, page.json, page.nodeId);
           doneIds.add(page.nodeId);
           continue;
         }
