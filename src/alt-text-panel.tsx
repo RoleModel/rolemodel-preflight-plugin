@@ -335,6 +335,8 @@ export const AltTextPanel = () => {
   const [apiKey, setApiKey] = useState(readStoredAnthropicApiKey);
   const [candidates, setCandidates] = useState<AltTextCandidate[]>([]);
   const [confirmed, setConfirmed] = useState(false);
+  // Consent to send images to Anthropic is asked again for every run.
+  const [sendConsent, setSendConsent] = useState(false);
   const [working, setWorking] = useState(false);
   const [status, setStatus] = useState("Loading editable CMS collections…");
 
@@ -447,6 +449,13 @@ export const AltTextPanel = () => {
       setStatus("Enter an Anthropic API key first.");
       return;
     }
+    if (!sendConsent) {
+      setStatus(
+        "Tick the box to agree to send these images to Anthropic for this run."
+      );
+      return;
+    }
+    setSendConsent(false);
     setWorking(true);
     const results = await generateCandidateAltTexts(
       apiKey,
@@ -477,7 +486,7 @@ export const AltTextPanel = () => {
       `Claude finished: generated ${generatedCount}, failed ${failedCount}. Review successful descriptions and retry failed images if needed.`
     );
     setWorking(false);
-  }, [apiKey, candidates]);
+  }, [apiKey, candidates, sendConsent]);
 
   const handleGoToLayer = useCallback(async (candidate: AltTextCandidate) => {
     if (!candidate.node) {
@@ -712,7 +721,11 @@ export const AltTextPanel = () => {
               value={apiKey}
             />
             <span className="panel-muted">
-              Saved only in this browser and sent directly to Anthropic.
+              Optional third-party feature. When you generate, the plugin sends
+              each image and its title or layer name to Anthropic
+              (api.anthropic.com), a service outside Framer. Nothing is sent
+              until you agree for that run. The key is saved only in this
+              browser.
             </span>
             <span>
               <button
@@ -763,9 +776,28 @@ export const AltTextPanel = () => {
         </button>
 
         {mode === "claude" && candidates.length > 0 ? (
+          <label className="optimizer-checkbox">
+            <input
+              checked={sendConsent}
+              disabled={working}
+              onChange={(event) => setSendConsent(event.target.checked)}
+              type="checkbox"
+            />
+            <span>
+              For this run only, send{" "}
+              {failedCandidateCount || candidates.length} image
+              {(failedCandidateCount || candidates.length) === 1
+                ? ""
+                : "s"} and
+              their titles to Anthropic to write alt text.
+            </span>
+          </label>
+        ) : null}
+
+        {mode === "claude" && candidates.length > 0 ? (
           <button
             className="btn btn--primary btn--medium"
-            disabled={working || !apiKey.trim()}
+            disabled={working || !apiKey.trim() || !sendConsent}
             onClick={() => void handleGenerateWithClaude()}
             type="button"
           >

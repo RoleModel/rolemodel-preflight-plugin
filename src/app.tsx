@@ -2339,7 +2339,11 @@ const PreflightSection = ({
           <p>
             <strong>Spelling</strong>
           </p>
-          <p>Uses LanguageTool and sends scanned text for review.</p>
+          <p>
+            Optional third-party check. For this run only, sends the text of up
+            to 80 text layers to LanguageTool (api.languagetool.org), a service
+            outside Framer. Turns off again after each run.
+          </p>
         </label>
         <label className="card card--padded">
           <input
@@ -3098,6 +3102,10 @@ export const App = () => {
     } finally {
       setScanned(true);
       setScanning(false);
+      // Spelling sends text to a third party, so consent lasts one run only.
+      setTeamOptions((current) =>
+        current.checkSpelling ? { ...current, checkSpelling: false } : current
+      );
     }
   }, [scanning, teamOptions]);
 
